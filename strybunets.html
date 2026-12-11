@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Я камінь</title>
+<meta name="claude:search" content="Я камінь — аркадна гра, де персонаж із вашим фото бігає, б’є звірів головою і прокачується. Є монети, рівні, покращення та боси.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0}
+body{background:#23262f;color:#23262f;font-family:system-ui,sans-serif;display:flex;justify-content:center;align-items:center;overflow:hidden;user-select:none;-webkit-user-select:none}
+#box{position:relative;height:100%;max-height:800px;max-width:100%;aspect-ratio:4/7}
+canvas#c{width:100%;height:100%;display:block}
+button,label{font:800 1rem system-ui,sans-serif;padding:12px;border-radius:16px;border:3px solid #23262f;background:#fff;color:#23262f;cursor:pointer;touch-action:none}
+button:disabled{opacity:.45}
+#pad{position:absolute;left:10px;right:10px;bottom:14px;display:flex;gap:8px}
+#pad button{flex:1;height:76px;font-size:1.6rem}
+#pad #hit{flex:1.6;background:#ffcb2f;font-size:1.2rem}
+#open{position:absolute;right:10px;top:110px}
+.screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(232,236,240,.96);text-align:center;padding:20px;overflow:auto}
+.screen[hidden]{display:none}
+.screen button,.screen label{width:min(100%,300px);box-sizing:border-box}
+h1,h2{margin:0}
+p{margin:0;max-width:32ch}
+#face{width:110px;height:110px;border-radius:50%;border:5px solid #23262f}
+input{position:absolute;opacity:0;width:1px;height:1px}
+</style>
+</head>
+<body>
+<div id="box">
+<canvas id="c" width="400" height="700"></canvas>
+<button id="open">Прокачка</button>
+<div id="pad"><button id="l" aria-label="Вліво">◀</button><button id="r" aria-label="Вправо">▶</button><button id="j" aria-label="Стрибок">▲</button><button id="ult" aria-label="Супер-удар">★</button><button id="hit">🪨 Бити</button></div>
+<div id="menu" class="screen">
+<h1>Я камінь</h1>
+<canvas id="face" width="128" height="128"></canvas>
+<label>Вибрати фото<input type="file" id="file" accept="image/*"></label>
+<button id="play">Грати</button>
+<button id="zero">Почати з нуля</button>
+<p id="info">Бий звірів головою, збирай монети й прокачуйся. Клавіші: стрілки та пробіл.</p>
+</div>
+<div id="shop" class="screen" hidden>
+<h2>Прокачка</h2>
+<p id="money"></p>
+<div id="ups" style="display:contents"></div>
+<button id="back">Назад у бій</button>
+</div>
+</div>
+<script>
+const $=id=>document.getElementById(id),g=$('c').getContext('2d'),face=$('face'),f=face.getContext('2d');
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+f.fillStyle='#9aa3ad';f.fillRect(0,0,128,128);f.font='80px system-ui';f.textAlign='center';f.textBaseline='middle';f.fillText('🗿',64,68);
+function loadFace(src,save){const i=new Image();i.onload=()=>{const s=Math.min(i.width,i.height);f.drawImage(i,(i.width-s)/2,(i.height-s)/2,s,s,0,0,128,128);if(save)store.set('face',face.toDataURL('image/jpeg',.85))};i.onerror=()=>$('info').textContent='Не вдалося відкрити фото. Спробуй JPG або PNG.';i.src=src}
+if(store.get('face'))loadFace(store.get('face'));
+$('file').onchange=e=>{const x=e.target.files[0];if(!x)return;const r=new FileReader();r.onload=()=>loadFace(r.result,true);r.readAsDataURL(x)};
+
+let S={coins:0,lvl:1,xp:0,wave:1,str:0,hp:0,spd:0,regen:0};
+try{Object.assign(S,JSON.parse(store.get('stone')||'{}'))}catch(e){}
+const save=()=>store.set('stone',JSON.stringify(S));
+const dmg=()=>10+S.str*6+S.lvl*2,maxHp=()=>100+S.hp*30+S.lvl*5;
+const UPS={str:'💪 Міцна голова (+урон)',hp:'❤️ Здоров’я',spd:'👟 Швидкість',regen:'🌿 Відновлення'};
+const cost=k=>Math.round(20*Math.pow(1.5,S[k]));
+function shop(){
+  $('money').textContent=`Монети: ${S.coins}. Урон: ${dmg()}. Здоров’я: ${maxHp()}.`;
+  $('ups').replaceChildren(...Object.keys(UPS).map(k=>{const b=document.createElement('button');
+    b.textContent=`${UPS[k]}, рівень ${S[k]}: ${cost(k)} 🪙`;b.disabled=S.coins<cost(k);
+    b.onclick=()=>{S.coins-=cost(k);S[k]++;if(k=='hp')p.hp=Math.min(maxHp(),p.hp+30);save();shop()};return b}));
+}
+
+const G=540;
+let p={x:200,y:G,vy:0,face:1,hp:maxHp(),atk:0,cd:0,say:0,safe:0,ult:0},rocks=[],chests=[],foes=[],txt=[],run=false,keys={},left=0,pause=0;
+const KINDS=[['🐔',20,1.6,4],['🐗',40,1.2,7],['🐺',55,2,9],['🐻',100,.9,15],['🐊',130,1,18]];
+function spawn(){
+  const boss=S.wave%5==0,k=Math.floor(Math.random()*Math.min(5,1+S.wave/2));
+  if(boss){const i=(S.wave/5-1)%3,[e,name,type]=[['🐂','Бик Таранич','ram'],['🐸','Жаба Гоп','jump'],['🦅','Орел Каменяр','rock']][i],hp=220*(1+S.wave*.12);
+    foes.push({e,name,type,x:440,hp,max:hp,v:.8,hit:14*(1+S.wave*.07),size:100,kx:0,cd:0,boss,t:0,lift:0});return}
+  const [e,hp,v,hit]=KINDS[k],m=(1+S.wave*.12)*(boss?5:1);
+  foes.push({e,x:Math.random()<.5?-40:440,hp:hp*m,max:hp*m,v:v*(boss?.7:1),hit:hit*(1+S.wave*.07)*(boss?1.6:1),size:boss?100:52,kx:0,cd:0,boss});
+}
+function newWave(){left=S.wave%5==0?1:4+Math.min(8,S.wave);pause=70;txt.push({s:S.wave%5==0?'Бос!':'Хвиля '+S.wave,x:200,y:250,t:70})}
+function shout(){try{const u=new SpeechSynthesisUtterance('Я камінь!');u.lang='uk-UA';u.pitch=.5;speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
+function attack(){if(!run||p.cd>0)return;p.atk=14;p.cd=28;p.say=45;shout();foes.forEach(m=>m.struck=false)}
+function jump(){if(run&&p.y>=G)p.vy=-12}
+function note(s,x,y){txt.push({s,x,y,t:70})}
+function ouch(n){if(p.safe>0)return;p.safe=30;p.hp-=n;note('-'+Math.round(n),p.x,p.y-90)}
+function ult(){if(!run||p.ult<100)return;p.ult=0;p.say=45;shout();foes.forEach(m=>{const n=dmg()*3;m.hp-=n;m.kx=Math.sign(m.x-p.x)*(m.boss?4:14);note('★ -'+n,m.x,G-m.size)})}
+// у кожного боса своя атака, перед нею видно знак оклику
+function bossAI(m){
+  m.t++;const c=m.t%210;m.warn=c>150&&c<=195;
+  if(m.warn){m.cd=Math.max(m.cd,2);if(c==151){m.dir=Math.sign(p.x-m.x)||1;m.tx=p.x}}
+  if(m.type=='ram'){m.dash=c>195?1:0;if(m.dash){m.cd=2;m.x=Math.max(30,Math.min(370,m.x+m.dir*9));if(Math.abs(p.x-m.x)<50&&p.y>G-45)ouch(m.hit*1.3)}}
+  if(m.type=='jump'&&c>=165){const left_=210-c;m.dash=1;m.cd=2;m.warn=c<180;m.x+=(m.tx-m.x)/Math.max(1,left_);m.lift=Math.sin((c-165)/44*3.14)*170;if(c==209){m.lift=0;m.dash=0;if(Math.abs(p.x-m.x)<90&&p.y>=G-10)ouch(m.hit*1.3)}}
+  else if(m.type=='jump')m.dash=0;
+  if(m.type=='rock'&&c==170)[-100,0,100].forEach(o=>rocks.push({x:Math.max(30,Math.min(370,p.x+o)),y:-60}));
+}
+function openChest(c){
+  const r=Math.random(),coins=(15+S.wave*5)*(c.big?3:1);
+  const gift=()=>{const k=Object.keys(UPS)[Math.random()*4|0];S[k]++;return UPS[k].split(' (')[0]};
+  if(c.big){S.coins+=coins;note('+'+coins+' 🪙 і '+gift(),200,300)}
+  else if(r<.55){S.coins+=coins;note('+'+coins+' 🪙',p.x,G-110)}
+  else if(r<.85){p.hp=Math.min(maxHp(),p.hp+maxHp()*.35);note('❤️ Лікування',p.x,G-110)}
+  else if(r<.97){p.ult=100;note('★ Супер-удар готовий',200,300)}
+  else note('Рідкість: '+gift(),200,300);
+  save();
+}
+function step(){
+  const d=(keys.r?1:0)-(keys.l?1:0);
+  if(d){p.face=d;p.x+=d*(3.5+S.spd*.5)}
+  if(p.atk>0){p.atk--;p.x+=p.face*5}
+  p.x=Math.max(30,Math.min(370,p.x));p.vy+=.6;p.y=Math.min(G,p.y+p.vy);
+  p.cd--;p.say--;p.safe--;p.hp=Math.min(maxHp(),p.hp+S.regen*.02);
+  if(pause>0)pause--;else if(left>0&&foes.length<4&&Math.random()<.025){spawn();left--}
+  rocks=rocks.filter(r=>{r.y+=6;if(r.y<G)return true;if(Math.abs(p.x-r.x)<40&&p.y>G-60)ouch(12*(1+S.wave*.07));return false});
+  chests=chests.filter(c=>{if(Math.abs(p.x-c.x)>35||p.y<G-30)return true;openChest(c);return false});
+  foes.forEach(m=>{
+    if(m.boss)bossAI(m);
+    const dx=p.x-m.x,near=Math.abs(dx)<m.size/2+26&&p.y>G-m.size;
+    m.x+=m.kx;m.kx*=.85;m.cd--;
+    if(!near&&!m.dash&&!m.warn)m.x+=Math.sign(dx)*m.v;
+    if(near&&p.atk>0&&!m.struck){
+      m.struck=true;p.ult=Math.min(100,p.ult+8);const n=dmg();m.hp-=n;m.kx=p.face*(m.boss?4:10);txt.push({s:'-'+n,x:m.x,y:G-m.size,t:35});
+    }else if(near&&m.cd<=0&&p.safe<=0&&m.hp>0){m.cd=60;p.safe=30;p.hp-=m.hit;txt.push({s:'-'+Math.round(m.hit),x:p.x,y:p.y-90,t:35})}
+    if(m.hp<=0){
+      const c=Math.round(m.max/5)+3;S.coins+=c;S.xp+=c;txt.push({s:'+'+c+' 🪙',x:m.x,y:G-40,t:50});
+      while(S.xp>=S.lvl*40){S.xp-=S.lvl*40;S.lvl++;p.hp=maxHp();txt.push({s:'Новий рівень!',x:200,y:200,t:80})}
+      save();
+    }
+  });
+  foes=foes.filter(m=>m.hp>0);
+  if(!left&&!foes.length){const big=S.wave%5==0;if(big||Math.random()<.4)chests.push({x:60+Math.random()*280,big});rocks=[];S.wave++;p.hp=Math.min(maxHp(),p.hp+maxHp()*.3);save();newWave()}
+  if(p.hp<=0){run=false;keys={};$('info').textContent=`Звірі перемогли на хвилі ${S.wave}. Прокачка збережена. Прокачайся і спробуй ще.`;$('play').textContent='Ще раз';$('menu').hidden=false}
+}
+function say(s,x,y,size,col='#23262f'){g.font=`800 ${size}px system-ui`;g.fillStyle=col;g.textAlign='center';g.textBaseline='middle';g.fillText(s,x,y)}
+function bar(x,y,w,v,col){g.fillStyle='#23262f';g.fillRect(x-2,y-2,w+4,14);g.fillStyle='#fff';g.fillRect(x,y,w,10);g.fillStyle=col;g.fillRect(x,y,w*Math.max(0,Math.min(1,v)),10)}
+function draw(){
+  const z=Math.floor((S.wave-1)/5)%3;
+  g.fillStyle=['#bde3f5','#f6c58f','#8f93c4'][z];g.fillRect(0,0,400,700);
+  g.fillStyle=['#8fc27a','#c9975c','#5d618f'][z];
+  [[60,150],[250,190],[390,130]].forEach(([x,r])=>{g.beginPath();g.arc(x,G+60,r,0,7);g.fill()});
+  g.fillStyle=['#4f9a45','#a86f3d','#3d4068'][z];g.fillRect(0,G+30,400,200);
+  foes.forEach(m=>{
+    g.save();g.translate(m.x,G+30-m.size/2-(m.lift||0));if(p.x>m.x)g.scale(-1,1);say(m.e,0,0,m.size,'#000');g.restore();
+    bar(m.x-25,G+20-m.size,50,m.hp/m.max,'#e8467c');
+    if(m.boss)say(m.name+(m.warn?' ❗':''),Math.max(90,Math.min(310,m.x)),G-m.size,18);
+  });
+  chests.forEach(c=>say('🎁',c.x,G+12,c.big?52:38,'#000'));
+  rocks.forEach(r=>{say('❗',r.x,G+45,22);say('🪨',r.x,r.y,40,'#000')});
+  bar(20,88,360,p.ult/100,'#7a4fe0');$('ult').disabled=p.ult<100;
+  const a=p.atk>0?p.face*.7:0,y=p.y+30,walk=keys.l||keys.r?Math.sin(Date.now()/60)*10:0;
+  g.save();g.translate(p.x,y);g.strokeStyle='#23262f';g.lineWidth=7;g.lineCap='round';
+  g.beginPath();g.moveTo(-8-walk,0);g.lineTo(0,-22);g.lineTo(8+walk,0);g.moveTo(0,-22);g.lineTo(Math.sin(a)*20,-45);g.stroke();
+  g.translate(Math.sin(a)*40,-70+Math.abs(a)*20);g.rotate(a);
+  g.save();g.beginPath();g.arc(0,0,32,0,7);g.clip();g.drawImage(face,-32,-32,64,64);g.restore();
+  g.lineWidth=p.atk>0?9:3;g.strokeStyle=p.atk>0?'#777f89':'#23262f';g.beginPath();g.arc(0,0,32,0,7);g.stroke();g.restore();
+  if(p.say>0){const x=Math.max(80,Math.min(320,p.x));g.fillStyle='#fff';g.fillRect(x-70,p.y-132,140,34);say('Я камінь!',x,p.y-114,20)}
+  say(`Рівень ${S.lvl}   Хвиля ${S.wave}   🪙 ${S.coins}`,200,24,18);
+  bar(20,48,360,p.hp/maxHp(),'#e8467c');bar(20,68,360,S.xp/(S.lvl*40),'#ffcb2f');
+  txt.forEach(t=>say(t.s,t.x,t.y,22));
+}
+let last=0,acc=0;
+function loop(t){
+  acc+=Math.min(t-last,100);last=t;
+  while(acc>=1000/60){if(run){step();txt.forEach(q=>{q.t--;q.y-=.5});txt=txt.filter(q=>q.t>0)}acc-=1000/60}
+  draw();requestAnimationFrame(loop);
+}
+$('play').onclick=()=>{p.hp=maxHp();p.x=200;foes=[];txt=[];rocks=[];chests=[];p.ult=0;keys={};newWave();run=true;$('menu').hidden=true;$('play').blur()};
+let was=false;
+$('open').onclick=()=>{if(!$('shop').hidden)return;was=run;run=false;keys={};shop();$('shop').hidden=false};
+$('back').onclick=()=>{$('shop').hidden=true;run=was};
+['l','r'].forEach(k=>{const b=$(k);b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);keys[k]=true};b.onpointerup=b.onpointercancel=()=>keys[k]=false});
+$('hit').onpointerdown=attack;$('ult').onpointerdown=ult;addEventListener('keydown',e=>{if(e.code=='KeyQ')ult()});$('j').onpointerdown=jump;
+const MAP={ArrowLeft:'l',ArrowRight:'r'};
+onkeydown=e=>{if(!run)return;if(MAP[e.code])keys[MAP[e.code]]=true;else if(e.code=='Space'){if(!e.repeat)attack()}else if(e.code=='ArrowUp')jump();else return;e.preventDefault()};
+onkeyup=e=>{if(MAP[e.code])keys[MAP[e.code]]=false};
+$('zero').onclick=()=>{const b=$('zero');if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Точно стерти прогрес? Натисни ще раз';return}delete b.dataset.sure;Object.assign(S,{coins:0,lvl:1,xp:0,wave:1,str:0,hp:0,spd:0,regen:0});save();b.textContent='Прогрес стерто';setTimeout(()=>b.textContent='Почати з нуля',1500)};
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
